@@ -30,6 +30,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import {
+  calculateDistanceMeters,
   calculateSurveyMetrics,
   formatHectareAreSqm,
   getEffectivePolygonGeometry,
@@ -493,24 +494,29 @@ export default function SurveyMap({
           </Marker>
         )}
 
-        {/* Live guide line from last ACTIVE point to rover position */}
-        {roverLocation && activePointsCount > 0 && (
-          <Polyline
-            positions={[
-              [
-                activeValidPoints[activePointsCount - 1].lat,
-                activeValidPoints[activePointsCount - 1].lng,
-              ],
-              [roverLocation.lat, roverLocation.lng],
-            ]}
-            pathOptions={{
-              color: '#38bdf8',
-              weight: 2,
-              dashArray: '4, 5',
-              opacity: 0.85,
-            }}
-          />
-        )}
+        {/* Live guide line from last ACTIVE point to rover position (only when within 2 km) */}
+        {roverLocation &&
+          activePointsCount > 0 &&
+          calculateDistanceMeters(
+            activeValidPoints[activePointsCount - 1],
+            roverLocation
+          ) <= 2000 && (
+            <Polyline
+              positions={[
+                [
+                  activeValidPoints[activePointsCount - 1].lat,
+                  activeValidPoints[activePointsCount - 1].lng,
+                ],
+                [roverLocation.lat, roverLocation.lng],
+              ]}
+              pathOptions={{
+                color: '#38bdf8',
+                weight: 2,
+                dashArray: '4, 5',
+                opacity: 0.85,
+              }}
+            />
+          )}
 
         {/* Closing Boundary Loop Line */}
         {activePointsCount >= 3 && effectiveGeometry.vertices.length >= 3 && (

@@ -285,6 +285,15 @@ export function passesCaptureFilter(
     return { allowed: false, reason: 'Below step threshold', distanceMeters: dist };
   }
 
+  // Never auto-append a point > 2 km away from the active parcel (e.g. viewing a DB survey from elsewhere)
+  if (dist > 2000) {
+    return {
+      allowed: false,
+      reason: `Rover is ${(dist / 1000).toFixed(1)} km from active parcel`,
+      distanceMeters: dist,
+    };
+  }
+
   // Reject single-frame GPS teleportation spikes when moving > maxSpeedMps over > 15m
   const impliedSpeed = dist / (dtMs / 1000);
   if (dist > 15 && impliedSpeed > maxSpeedMps && candidate.fixType !== 'SIMULATED') {

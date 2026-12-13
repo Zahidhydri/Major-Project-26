@@ -441,6 +441,19 @@ export default function DashboardPage() {
       const targetLoc = locationOverride || roverLocation;
       if (!targetLoc) return;
 
+      const activePts = capturedPoints.filter((p) => !p.isExcluded);
+      if (activePts.length > 0 && !locationOverride) {
+        const lastActive = activePts[activePts.length - 1];
+        const dist = calculateDistanceMeters(lastActive, targetLoc);
+        if (dist > 5000) {
+          showToast(
+            `Rover is ${(dist / 1000).toFixed(1)} km from loaded parcel. Use Tap Plot on map or Reset for a new local survey.`,
+            'warn'
+          );
+          return;
+        }
+      }
+
       setCapturedPoints((prev) => {
         const newPoint: CapturedPoint = {
           id: `pt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -458,7 +471,7 @@ export default function DashboardPage() {
         return [...prev, newPoint];
       });
     },
-    [roverLocation, settings.locationSource]
+    [roverLocation, capturedPoints, settings.locationSource, showToast]
   );
 
   // Filtered Auto Point Capture (rejects GPS drift & unrealistic jumps)
@@ -603,29 +616,45 @@ export default function DashboardPage() {
     );
   }, [activeProject, property.propertyName, property.ownerName, handleSaveCurrentAsProject]);
 
-  const handleLoadProject = useCallback((project: SurveyProject) => {
-    setCapturedPoints(project.points);
-    setActiveProject(project);
-    if (project.property) {
-      setProperty({ ...DEFAULT_PROPERTY, ...project.property });
-    } else {
-      setProperty({
-        ...DEFAULT_PROPERTY,
-        propertyName: project.title,
-        ownerName: project.clientName || '',
+  const handleLoadProject = useCallback(
+    (project: SurveyProject) => {
+      // Always pause auto-capture when loading a saved parcel so sitting elsewhere never adds an abnormal GPS point
+      setSettings((prev) => {
+        if (!prev.autoCaptureEnabled) return prev;
+        const next = { ...prev, autoCaptureEnabled: false };
+        try {
+          localStorage.setItem('geoverify_app_settings_v1', JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
       });
-    }
-    if (project.points.length > 0) {
-      setSearchedPlace({
-        placeId: project.id,
-        displayName: project.title,
-        shortName: project.title,
-        lat: project.points[0].lat,
-        lng: project.points[0].lng,
-      });
-      setAutoFollow(false);
-    }
-  }, []);
+
+      setCapturedPoints(project.points);
+      setActiveProject(project);
+      if (project.property) {
+        setProperty({ ...DEFAULT_PROPERTY, ...project.property });
+      } else {
+        setProperty({
+          ...DEFAULT_PROPERTY,
+          propertyName: project.title,
+          ownerName: project.clientName || '',
+        });
+      }
+      if (project.points.length > 0) {
+        setSearchedPlace({
+          placeId: project.id,
+          displayName: project.title,
+          shortName: project.title,
+          lat: project.points[0].lat,
+          lng: project.points[0].lng,
+        });
+        setAutoFollow(false);
+      }
+      showToast(`Loaded "${project.title}" (auto-capture paused for safe editing)`);
+    },
+    [showToast]
+  );
 
   const handleUploadMapFile = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
