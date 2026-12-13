@@ -1,9 +1,31 @@
 'use client';
 
 import React, { useEffect, useState, useRef } from 'react';
-import { X, FolderOpen, Plus, Download, Trash2, Calendar, MapPin, Search, Cloud, CloudOff, Check, Upload, AlertCircle } from 'lucide-react';
-import { SurveyProject, CapturedPoint } from '@/types/survey';
-import { getAllSurveyProjects, deleteSurveyProject, exportProjectFile, exportProjectGeoJSON, exportProjectCSV, saveSurveyProject } from '@/lib/db';
+import {
+  X,
+  FolderOpen,
+  Plus,
+  Trash2,
+  Calendar,
+  MapPin,
+  Search,
+  Cloud,
+  CloudOff,
+  Check,
+  Upload,
+  AlertCircle,
+  FileSpreadsheet,
+  FileJson,
+  ShieldCheck,
+} from 'lucide-react';
+import { SurveyProject, CapturedPoint, PropertyRecord } from '@/types/survey';
+import {
+  getAllSurveyProjects,
+  deleteSurveyProject,
+  exportProjectGeoJSON,
+  exportProjectCSV,
+  saveSurveyProject,
+} from '@/lib/db';
 import { isFirebaseConfigured } from '@/lib/firebase';
 import { calculateSurveyMetrics } from '@/lib/geo';
 
@@ -11,8 +33,9 @@ interface ProjectsModalProps {
   isOpen: boolean;
   onClose: () => void;
   onLoadProject: (project: SurveyProject) => void;
-  onSaveCurrentAsProject: (title: string, clientName?: string) => void;
+  onSaveCurrentAsProject: (title: string, clientName?: string) => Promise<void> | void;
   hasActivePoints: boolean;
+  activeProperty?: PropertyRecord;
 }
 
 export default function ProjectsModal({
@@ -21,6 +44,7 @@ export default function ProjectsModal({
   onLoadProject,
   onSaveCurrentAsProject,
   hasActivePoints,
+  activeProperty,
 }: ProjectsModalProps) {
   const [projects, setProjects] = useState<SurveyProject[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -35,8 +59,14 @@ export default function ProjectsModal({
   useEffect(() => {
     if (isOpen) {
       loadProjects();
+      if (activeProperty?.propertyName) {
+        setNewTitle(activeProperty.propertyName);
+      }
+      if (activeProperty?.ownerName) {
+        setNewClient(activeProperty.ownerName);
+      }
     }
-  }, [isOpen]);
+  }, [isOpen, activeProperty]);
 
   const loadProjects = async () => {
     const list = await getAllSurveyProjects();
@@ -56,14 +86,13 @@ export default function ProjectsModal({
 
         let loadedPoints: CapturedPoint[] = [];
         let loadedTitle = file.name.replace(/\.[^/.]+$/, '').replace(/_/g, ' ');
+        let loadedProperty: PropertyRecord | undefined;
 
-        // Case A: GeoVerify Project Object
         if (parsed.points && Array.isArray(parsed.points)) {
           loadedPoints = parsed.points;
           if (parsed.title) loadedTitle = parsed.title;
-        }
-        // Case B: Standard GeoJSON FeatureCollection
-        else if (parsed.type === 'FeatureCollection' && Array.isArray(parsed.features)) {
+          if (parsed.property) loadedProperty = parsed.property;
+        } else if (parsed.type === 'FeatureCollection' && Array.isArray(parsed.features)) {
           let ptIdx = 1;
           parsed.features.forEach((feat: any) => {
             if (feat.geometry && feat.geometry.type === 'Point') {
@@ -73,19 +102,37 @@ export default function ProjectsModal({
                 pointNumber: ptIdx++,
                 lat,
                 lng,
-                elevation: elev || 120,
+                elevation: elev ?? 120,
                 timestamp: Date.now(),
               });
-            } else if (feat.geometry && (feat.geometry.type === 'Polygon' || feat.geometry.type === 'LineString')) {
-              const ring = feat.geometry.type === 'Polygon' ? feat.geometry.coordinates[0] : feat.geometry.coordinates;
-              ring.slice(0, -1).forEach((coord: number[]) => {
+            } else if (feat.geometry && feat.geometry.type === 'Polygon') {
+              if (feat.properties?.title) loadedTitle = feat.properties.title;
+              const ring: number[][] = feat.geometry.coordinates[0] || [];
+              const first = ring[0];
+              const last = ring[ring.length - 1];
+              const isClosed =
+                ring.length > 1 && first[0] === last[0] && first[1] === last[1];
+              (isClosed ? ring.slice(0, -1) : ring).forEach((coord: number[]) => {
                 const [lng, lat, elev] = coord;
                 loadedPoints.push({
                   id: `pt_json_${Date.now()}_${ptIdx}`,
                   pointNumber: ptIdx++,
                   lat,
                   lng,
-                  elevation: elev || 120,
+                  elevation: elev ?? 120,
+                  timestamp: Date.now(),
+                });
+              });
+            } else if (feat.geometry && feat.geometry.type === 'LineString') {
+              const coords: number[][] = feat.geometry.coordinates || [];
+              coords.forEach((coord: number[]) => {
+                const [lng, lat, elev] = coord;
+                loadedPoints.push({
+                  id: `pt_json_${Date.now()}_${ptIdx}`,
+                  pointNumber: ptIdx++,
+                  lat,
+                  lng,
+                  elevation: elev ?? 120,
                   timestamp: Date.now(),
                 });
               });
@@ -98,6 +145,7 @@ export default function ProjectsModal({
           const project: SurveyProject = {
             id: `proj_upload_${Date.now()}`,
             title: loadedTitle,
+            property: loadedProperty,
             points: loadedPoints,
             metrics,
             createdAt: Date.now(),
@@ -111,7 +159,7 @@ export default function ProjectsModal({
         }
       } catch (err) {
         console.error('File parsing error:', err);
-        setFileErrorNotice('Failed to parse file. Please select a valid GeoVerify JSON or GeoJSON survey file.');
+        setFileErrorNotice('Failed to parse file. Please select a valid GeoVerify JSON or GeoJSON file.');
       }
     };
     reader.readAsText(file);
@@ -137,44 +185,48 @@ export default function ProjectsModal({
     loadProjects();
   };
 
+  const q = searchQuery.toLowerCase();
   const filteredProjects = projects.filter(
     (p) =>
-      p.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (p.clientName && p.clientName.toLowerCase().includes(searchQuery.toLowerCase()))
+      p.title.toLowerCase().includes(q) ||
+      (p.clientName && p.clientName.toLowerCase().includes(q)) ||
+      (p.property?.ulpin && p.property.ulpin.toLowerCase().includes(q)) ||
+      (p.property?.khasraNumber && p.property.khasraNumber.toLowerCase().includes(q)) ||
+      (p.property?.village && p.property.village.toLowerCase().includes(q))
   );
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[700] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 font-sans">
-      <div className="w-full max-w-2xl bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+    <div className="fixed inset-0 z-[700] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 font-sans">
+      <div className="w-full max-w-2xl bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
         {/* Header */}
-        <div className="px-5 py-4 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center space-x-2.5">
-            <div className="w-8 h-8 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+        <div className="px-4 sm:px-5 py-3.5 bg-slate-950/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center space-x-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
               <FolderOpen className="w-4 h-4" />
             </div>
-            <div>
-              <div className="flex items-center space-x-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-white tracking-wide">
-                  Survey Projects Database
+                  Survey Projects Registry
                 </h2>
                 {isFirebaseConfigured ? (
                   <span className="text-[9px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
-                    <Cloud className="w-2.5 h-2.5" /> Firestore Cloud Active
+                    <Cloud className="w-2.5 h-2.5" /> Firestore Cloud
                   </span>
                 ) : (
                   <span className="text-[9px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 flex items-center gap-1">
-                    <CloudOff className="w-2.5 h-2.5" /> Local DB Mode
+                    <CloudOff className="w-2.5 h-2.5" /> Local DB
                   </span>
                 )}
               </div>
               <p className="text-[11px] text-slate-400 font-mono">
-                Saved land boundaries ({projects.length} Projects in Database)
+                {projects.length} Saved Parcel Surveys
               </p>
             </div>
           </div>
-          
+
           <div className="flex items-center space-x-2">
             <input
               type="file"
@@ -185,11 +237,11 @@ export default function ProjectsModal({
             />
             <button
               onClick={() => fileInputRef.current?.click()}
-              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 rounded-xl text-xs font-semibold flex items-center space-x-1.5 shadow transition"
-              title="Upload JSON or GeoJSON survey file from computer"
+              className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition"
+              title="Upload JSON or GeoJSON survey file"
             >
               <Upload className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Upload JSON</span>
+              <span className="hidden sm:inline">Import</span>
             </button>
 
             {hasActivePoints && (
@@ -198,7 +250,7 @@ export default function ProjectsModal({
                 className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl text-xs font-semibold flex items-center space-x-1 shadow transition"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Save Active Survey</span>
+                <span>Save Active</span>
               </button>
             )}
             <button
@@ -211,20 +263,16 @@ export default function ProjectsModal({
         </div>
 
         {/* Content Body */}
-        <div className="p-5 overflow-y-auto space-y-4 flex-1 text-xs">
-          {/* Toast Notification */}
+        <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1 text-xs">
           {saveSuccessNotice && (
-            <div className="p-3 bg-emerald-950/80 border border-emerald-500/40 rounded-xl text-emerald-300 font-medium flex items-center justify-between animate-in fade-in">
-              <span className="flex items-center gap-2">
-                <Check className="w-4 h-4 text-emerald-400" />
-                Survey project saved to database successfully!
-              </span>
+            <div className="p-3 bg-emerald-950/80 border border-emerald-500/40 rounded-xl text-emerald-300 font-medium flex items-center gap-2">
+              <Check className="w-4 h-4 text-emerald-400" />
+              <span>Survey parcel saved to registry successfully!</span>
             </div>
           )}
 
-          {/* File Error Notification */}
           {fileErrorNotice && (
-            <div className="p-3 bg-rose-950/80 border border-rose-500/40 rounded-xl text-rose-300 font-medium flex items-center justify-between animate-in fade-in">
+            <div className="p-3 bg-rose-950/80 border border-rose-500/40 rounded-xl text-rose-300 font-medium flex items-center justify-between">
               <span className="flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
                 <span>{fileErrorNotice}</span>
@@ -235,43 +283,43 @@ export default function ProjectsModal({
             </div>
           )}
 
-          {/* Search Bar & Stats */}
-          <div className="flex items-center space-x-2">
-            <div className="relative flex-1">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search saved projects by name or client..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-3 py-1.5 bg-slate-950 border border-slate-800 rounded-xl text-slate-200 text-xs focus:outline-none focus:border-cyan-500 font-mono"
-              />
-            </div>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+            <input
+              type="text"
+              placeholder="Search by parcel name, ULPIN, Khasra no., village, or owner..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-slate-200 text-xs focus:outline-none focus:border-cyan-500 font-mono"
+            />
           </div>
 
-          {/* Create Form */}
           {isCreating && (
             <form onSubmit={handleSaveSubmit} className="p-4 bg-slate-950/80 rounded-xl border border-cyan-500/40 space-y-3">
               <div className="font-bold text-cyan-300 text-xs flex items-center gap-1.5">
-                <Plus className="w-4 h-4" /> Save Current Land Survey Project to Database
+                <Plus className="w-4 h-4" /> Save Current Survey Parcel
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[10px] text-slate-400 font-mono block mb-1">Project Name / Parcel ID</label>
+                  <label className="text-[10px] text-slate-400 font-mono block mb-1">
+                    Parcel / Property Name *
+                  </label>
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Parcel #A-102 Boundary"
+                    placeholder="e.g. Mouza Hingna Khasra 142/1"
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
                     className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-100 text-xs focus:border-cyan-500 focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] text-slate-400 font-mono block mb-1">Client / Owner Name</label>
+                  <label className="text-[10px] text-slate-400 font-mono block mb-1">
+                    Owner / Claimant Name
+                  </label>
                   <input
                     type="text"
-                    placeholder="e.g. Acme Corp"
+                    placeholder="e.g. Rajesh Deshmukh"
                     value={newClient}
                     onChange={(e) => setNewClient(e.target.value)}
                     className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-100 text-xs focus:border-cyan-500 focus:outline-none"
@@ -290,42 +338,51 @@ export default function ProjectsModal({
                   type="submit"
                   className="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg font-semibold shadow"
                 >
-                  Save to Database
+                  Save Parcel
                 </button>
               </div>
             </form>
           )}
 
-          {/* List of Saved Projects */}
           {filteredProjects.length === 0 ? (
             <div className="text-center py-10 text-slate-500 space-y-2">
               <FolderOpen className="w-8 h-8 mx-auto opacity-40" />
-              <p>No matching survey projects found in database.</p>
-              <p className="text-[10px]">Capture points on map and click "Save Active Survey" above.</p>
+              <p>No matching survey parcels found.</p>
+              <p className="text-[10px]">Capture boundary points and click &quot;Save Active&quot; above.</p>
             </div>
           ) : (
             <div className="space-y-2.5">
               {filteredProjects.map((proj) => (
                 <div
                   key={proj.id}
-                  className="p-3.5 bg-slate-950/60 rounded-xl border border-slate-800 hover:border-slate-700 transition flex items-center justify-between gap-3"
+                  className="p-3.5 bg-slate-950/60 rounded-xl border border-slate-800 hover:border-slate-700 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="space-y-1 min-w-0 flex-1">
-                    <div className="flex items-center space-x-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-bold text-white text-xs truncate">{proj.title}</span>
-                      {proj.clientName && (
-                        <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">
-                          {proj.clientName}
+                      {proj.property?.ulpin && (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-800 font-mono">
+                          ULPIN: {proj.property.ulpin}
+                        </span>
+                      )}
+                      {proj.verification?.sha256Hash && (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 font-mono flex items-center gap-0.5">
+                          <ShieldCheck className="w-2.5 h-2.5" /> PDF Sealed
                         </span>
                       )}
                     </div>
 
-                    <div className="flex items-center space-x-3 text-[10px] text-slate-400 font-mono">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-400 font-mono">
                       <span className="flex items-center gap-1 text-cyan-400 font-bold">
-                        <MapPin className="w-3 h-3" /> {proj.points.length} Points
+                        <MapPin className="w-3 h-3" /> {proj.points.length} pts
                       </span>
                       {proj.metrics && (
-                        <span>Area: {proj.metrics.areaSqMeters.toFixed(1)} m² ({proj.metrics.areaAcres.toFixed(3)} acres)</span>
+                        <span>
+                          {proj.metrics.areaSqMeters.toFixed(1)} m² ({proj.metrics.areaHectares.toFixed(3)} Ha)
+                        </span>
+                      )}
+                      {proj.property?.khasraNumber && (
+                        <span>Khasra: {proj.property.khasraNumber}</span>
                       )}
                       <span className="flex items-center gap-1 text-slate-500">
                         <Calendar className="w-3 h-3" /> {new Date(proj.createdAt).toLocaleDateString()}
@@ -339,17 +396,23 @@ export default function ProjectsModal({
                         onLoadProject(proj);
                         onClose();
                       }}
-                      className="px-3 py-1.5 bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-300 rounded-lg text-xs font-semibold border border-cyan-800/60 transition shadow-sm"
+                      className="px-3 py-1.5 bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-300 rounded-lg text-xs font-semibold border border-cyan-800/60 transition"
                     >
-                      Load Map
+                      Load
                     </button>
                     <button
                       onClick={() => exportProjectGeoJSON(proj)}
-                      className="px-2.5 py-1.5 text-xs text-slate-300 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg transition font-medium flex items-center gap-1"
-                      title="Export GeoJSON / Map file"
+                      className="p-1.5 text-slate-300 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg transition"
+                      title="Export GeoJSON"
                     >
-                      <Download className="w-3.5 h-3.5 text-slate-400" />
-                      <span>Export</span>
+                      <FileJson className="w-3.5 h-3.5 text-sky-400" />
+                    </button>
+                    <button
+                      onClick={() => exportProjectCSV(proj)}
+                      className="p-1.5 text-slate-300 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg transition"
+                      title="Export CSV"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
                     </button>
                     <button
                       onClick={() => setDeleteConfirmId(proj.id)}
@@ -366,7 +429,6 @@ export default function ProjectsModal({
         </div>
       </div>
 
-      {/* Delete Confirmation In-App UI Modal */}
       {deleteConfirmId && (
         <div className="fixed inset-0 z-[800] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 max-w-sm w-full shadow-2xl space-y-4">
@@ -375,7 +437,7 @@ export default function ProjectsModal({
               <h3 className="text-sm font-bold text-white">Delete Survey Project?</h3>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              This action will permanently erase this land boundary survey project from the database.
+              This will permanently remove this parcel survey record from the local registry.
             </p>
             <div className="flex justify-end space-x-2 pt-2">
               <button
@@ -386,7 +448,7 @@ export default function ProjectsModal({
               </button>
               <button
                 onClick={confirmAndDelete}
-                className="px-4 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white transition shadow"
+                className="px-4 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white transition"
               >
                 Yes, Delete
               </button>
@@ -397,4 +459,3 @@ export default function ProjectsModal({
     </div>
   );
 }
-

@@ -13,9 +13,27 @@ import {
   useMapEvents,
 } from 'react-leaflet';
 import L from 'leaflet';
-import { CapturedPoint, GpsLocation, GeocodedPlace } from '@/types/survey';
-import { Layers, Navigation, LocateFixed } from 'lucide-react';
-import { calculateSurveyMetrics } from '@/lib/geo';
+import {
+  BighaPreset,
+  CapturedPoint,
+  GeocodedPlace,
+  GpsLocation,
+  PolygonDisplayMode,
+} from '@/types/survey';
+import {
+  Layers,
+  LocateFixed,
+  Lock,
+  Unlock,
+  MousePointerClick,
+  Crosshair,
+  AlertTriangle,
+} from 'lucide-react';
+import {
+  calculateSurveyMetrics,
+  formatHectareAreSqm,
+  getEffectivePolygonGeometry,
+} from '@/lib/geo';
 
 interface SurveyMapProps {
   roverLocation: GpsLocation | null;
@@ -26,9 +44,17 @@ interface SurveyMapProps {
   onUpdatePointLocation?: (id: string, lat: number, lng: number) => void;
   searchedPlace?: GeocodedPlace | null;
   mapStyle?: 'osm' | 'street' | 'topo' | 'satellite';
-  polygonDisplayMode?: 'captured' | 'auto_uncross' | 'convex_hull' | 'smooth_spline';
+  onChangeMapStyle?: (style: 'osm' | 'street' | 'topo' | 'satellite') => void;
+  polygonDisplayMode?: PolygonDisplayMode;
+  bighaPreset?: BighaPreset;
   centerOnUserTrigger?: number;
   onMapClick?: (lat: number, lng: number) => void;
+  isMapTapCaptureEnabled?: boolean;
+  onToggleMapTapCapture?: () => void;
+  isVertexEditUnlocked?: boolean;
+  onToggleVertexEditUnlocked?: () => void;
+  compactControls?: boolean;
+  hideHudBadge?: boolean;
 }
 
 function MapController({
@@ -38,6 +64,7 @@ function MapController({
   centerOnUserTrigger,
   onUserLocationFound,
   onMapClick,
+  isMapTapCaptureEnabled,
 }: {
   roverLocation: GpsLocation | null;
   autoFollow: boolean;
@@ -45,6 +72,7 @@ function MapController({
   centerOnUserTrigger?: number;
   onUserLocationFound: (lat: number, lng: number, acc?: number) => void;
   onMapClick?: (lat: number, lng: number) => void;
+  isMapTapCaptureEnabled?: boolean;
 }) {
   const map = useMap();
   const hasCenteredInitial = useRef(false);
@@ -53,7 +81,7 @@ function MapController({
 
   useMapEvents({
     click(e) {
-      if (onMapClick) {
+      if (isMapTapCaptureEnabled && onMapClick) {
         onMapClick(e.latlng.lat, e.latlng.lng);
       }
     },
@@ -78,24 +106,26 @@ function MapController({
               hasCenteredInitial.current = true;
             }
           },
-          (err) => console.log('Initial location fallback:', err.message),
+          () => {
+            // Keep default center if geolocation denied
+          },
           { timeout: 5000 }
         );
       }
     }
   }, [map, roverLocation, onUserLocationFound]);
 
-  // Follow active position if autoFollow is enabled
+  // Follow active rover position if autoFollow is enabled
   useEffect(() => {
     if (roverLocation && autoFollow) {
-      map.panTo([roverLocation.lat, roverLocation.lng], { animate: true, duration: 0.5 });
+      map.panTo([roverLocation.lat, roverLocation.lng], { animate: true, duration: 0.4 });
     }
   }, [roverLocation, autoFollow, map]);
 
-  // Fly to searched place
+  // Fly to searched place or loaded project
   useEffect(() => {
     if (searchedPlace) {
-      map.flyTo([searchedPlace.lat, searchedPlace.lng], 17, { animate: true, duration: 1.2 });
+      map.flyTo([searchedPlace.lat, searchedPlace.lng], 18, { animate: true, duration: 1.0 });
     }
   }, [searchedPlace, map]);
 
@@ -105,12 +135,12 @@ function MapController({
       lastTriggerRef.current = centerOnUserTrigger;
       const activeRover = roverRef.current;
       if (activeRover) {
-        map.flyTo([activeRover.lat, activeRover.lng], 18, { animate: true, duration: 1.0 });
+        map.flyTo([activeRover.lat, activeRover.lng], 18, { animate: true, duration: 0.9 });
       } else if ('geolocation' in navigator) {
         navigator.geolocation.getCurrentPosition(
           (pos) => {
             onUserLocationFound(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy);
-            map.flyTo([pos.coords.latitude, pos.coords.longitude], 18, { animate: true, duration: 1.0 });
+            map.flyTo([pos.coords.latitude, pos.coords.longitude], 18, { animate: true, duration: 0.9 });
           },
           (err) => console.warn('Center geolocation error:', err.message),
           { enableHighAccuracy: true, timeout: 5000 }
@@ -122,6 +152,29 @@ function MapController({
   return null;
 }
 
+const TILE_LAYERS = {
+  osm: {
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors',
+    maxNativeZoom: 19,
+  },
+  street: {
+    url: 'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors, HOT',
+    maxNativeZoom: 19,
+  },
+  topo: {
+    url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenTopoMap &copy; OpenStreetMap',
+    maxNativeZoom: 17,
+  },
+  satellite: {
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'Tiles &copy; Esri',
+    maxNativeZoom: 18,
+  },
+};
+
 export default function SurveyMap({
   roverLocation,
   capturedPoints,
@@ -131,14 +184,26 @@ export default function SurveyMap({
   onUpdatePointLocation,
   searchedPlace,
   mapStyle = 'osm',
+  onChangeMapStyle,
   polygonDisplayMode = 'captured',
+  bighaPreset = 'standard_pucca',
   centerOnUserTrigger = 0,
   onMapClick,
+  isMapTapCaptureEnabled = false,
+  onToggleMapTapCapture,
+  isVertexEditUnlocked = false,
+  onToggleVertexEditUnlocked,
+  compactControls = false,
+  hideHudBadge = false,
 }: SurveyMapProps) {
   const [mapType, setMapType] = useState<'osm' | 'street' | 'topo' | 'satellite'>(mapStyle);
   const [showAccuracyCircle, setShowAccuracyCircle] = useState(true);
   const [localCenterTrigger, setLocalCenterTrigger] = useState(0);
-  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number; accuracy?: number } | null>(null);
+  const [userLocation, setUserLocation] = useState<{
+    lat: number;
+    lng: number;
+    accuracy?: number;
+  } | null>(null);
 
   useEffect(() => {
     setMapType(mapStyle);
@@ -148,12 +213,30 @@ export default function SurveyMap({
     setUserLocation({ lat, lng, accuracy });
   }, []);
 
+  const cycleMapStyle = () => {
+    const order: Array<'osm' | 'street' | 'topo' | 'satellite'> = [
+      'osm',
+      'street',
+      'topo',
+      'satellite',
+    ];
+    const next = order[(order.indexOf(mapType) + 1) % order.length];
+    setMapType(next);
+    onChangeMapStyle?.(next);
+  };
+
   const effectiveTrigger = centerOnUserTrigger + localCenterTrigger;
 
-  // Compute enclosed land metrics with display mode
-  const metrics = useMemo(() => calculateSurveyMetrics(capturedPoints, polygonDisplayMode), [capturedPoints, polygonDisplayMode]);
+  const metrics = useMemo(
+    () => calculateSurveyMetrics(capturedPoints, polygonDisplayMode, bighaPreset),
+    [capturedPoints, polygonDisplayMode, bighaPreset]
+  );
 
-  // Default fallback center
+  const effectiveGeometry = useMemo(
+    () => getEffectivePolygonGeometry(capturedPoints, polygonDisplayMode),
+    [capturedPoints, polygonDisplayMode]
+  );
+
   const defaultCenter: [number, number] = roverLocation
     ? [roverLocation.lat, roverLocation.lng]
     : userLocation
@@ -162,136 +245,145 @@ export default function SurveyMap({
     ? [searchedPlace.lat, searchedPlace.lng]
     : [21.1458, 79.0882];
 
-  const tileLayers = {
-    osm: {
-      url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-      attribution: '&copy; OpenStreetMap contributors',
-      maxNativeZoom: 19,
-    },
-    street: {
-      url: 'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png',
-      attribution: '&copy; OpenStreetMap contributors, Tiles style by Humanitarian OpenStreetMap Team',
-      maxNativeZoom: 19,
-    },
-    topo: {
-      url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
-      attribution: '&copy; OpenTopoMap &copy; OpenStreetMap contributors',
-      maxNativeZoom: 17,
-    },
-    satellite: {
-      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-      attribution: 'Tiles &copy; Esri',
-      maxNativeZoom: 18,
-    },
-  };
-
-  // User Device Location Marker
-  const userIcon = useMemo(() => {
-    return L.divIcon({
-      className: 'custom-user-marker',
-      html: `
+  const userIcon = useMemo(
+    () =>
+      L.divIcon({
+        className: 'custom-user-marker',
+        html: `
         <div style="position: relative; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;">
           <div style="position: absolute; width: 26px; height: 26px; background: rgba(16, 185, 129, 0.25); border-radius: 50%;"></div>
           <div style="width: 14px; height: 14px; background: #10b981; border: 2px solid #ffffff; border-radius: 50%; box-shadow: 0 2px 5px rgba(0,0,0,0.3); z-index: 10;"></div>
         </div>
       `,
-      iconSize: [26, 26],
-      iconAnchor: [13, 13],
-      popupAnchor: [0, -13],
-    });
-  }, []);
+        iconSize: [26, 26],
+        iconAnchor: [13, 13],
+        popupAnchor: [0, -13],
+      }),
+    []
+  );
 
-  // Rover Marker
-  const roverIcon = useMemo(() => {
-    return L.divIcon({
-      className: 'custom-rover-marker',
-      html: `
-        <div style="position: relative; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center;">
-          <div style="position: absolute; width: 28px; height: 28px; background: rgba(59, 130, 246, 0.25); border-radius: 50%;"></div>
-          <div style="width: 16px; height: 16px; background: #2563eb; border: 2.5px solid #ffffff; border-radius: 50%; box-shadow: 0 2px 6px rgba(0,0,0,0.3); z-index: 10;"></div>
+  const roverIcon = useMemo(
+    () =>
+      L.divIcon({
+        className: 'custom-rover-marker',
+        html: `
+        <div style="position: relative; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center;">
+          <div style="position: absolute; width: 32px; height: 32px; background: rgba(6, 182, 212, 0.25); border: 1.5px solid rgba(56, 189, 248, 0.7); border-radius: 50%;"></div>
+          <div style="width: 14px; height: 14px; background: #0284c7; border: 2.5px solid #ffffff; border-radius: 50%; box-shadow: 0 2px 8px rgba(2, 132, 199, 0.8); z-index: 10;"></div>
         </div>
       `,
-      iconSize: [28, 28],
-      iconAnchor: [14, 14],
-      popupAnchor: [0, -14],
-    });
-  }, []);
+        iconSize: [32, 32],
+        iconAnchor: [16, 16],
+        popupAnchor: [0, -16],
+      }),
+    []
+  );
 
-  // Searched Place Marker
-  const searchPlaceIcon = useMemo(() => {
-    return L.divIcon({
-      className: 'custom-search-marker',
-      html: `
-        <div style="width: 28px; height: 28px; background: #7c3aed; border: 2px solid #ffffff; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: white; font-size: 14px; box-shadow: 0 2px 8px rgba(124, 58, 237, 0.4);">
-          📍
+  const searchPlaceIcon = useMemo(
+    () =>
+      L.divIcon({
+        className: 'custom-search-marker',
+        html: `
+        <div style="width: 28px; height: 28px; background: #7c3aed; border: 2px solid #ffffff; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: white; font-size: 13px; box-shadow: 0 2px 8px rgba(124, 58, 237, 0.5);">
+          ★
         </div>
       `,
-      iconSize: [28, 28],
-      iconAnchor: [14, 14],
-      popupAnchor: [0, -14],
-    });
-  }, []);
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+        popupAnchor: [0, -14],
+      }),
+    []
+  );
 
-  // Distinct Start, End, Outlier & Vertex Point Markers
-  const createCustomPointIcon = (point: CapturedPoint, totalCount: number, isOutlier: boolean) => {
+  const kinkIcon = useMemo(
+    () =>
+      L.divIcon({
+        className: 'custom-kink-marker',
+        html: `
+        <div style="width: 22px; height: 22px; background: #dc2626; border: 2px solid #fef2f2; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: white; font-weight: 900; font-size: 11px; box-shadow: 0 0 12px rgba(220,38,38,0.8);">
+          ✕
+        </div>
+      `,
+        iconSize: [22, 22],
+        iconAnchor: [11, 11],
+      }),
+    []
+  );
+
+  const createCustomPointIcon = (
+    point: CapturedPoint,
+    totalCount: number,
+    isOutlier: boolean
+  ) => {
     const isStart = point.pointNumber === 1;
     const isEnd = point.pointNumber === totalCount && totalCount > 1;
 
     let bgStyle = 'background: #0f172a; border: 2px solid #0ea5e9; color: #38bdf8;';
-    let label = `${point.pointNumber}`;
     let badgeHtml = '';
 
-    if (isStart) {
-      bgStyle = 'background: #065f46; border: 2.5px solid #10b981; color: #ffffff; box-shadow: 0 0 10px rgba(16,185,129,0.6);';
-      badgeHtml = `<div style="position: absolute; bottom: -16px; left: 50%; transform: translateX(-50%); background: #10b981; color: white; font-size: 8px; font-weight: 900; padding: 1px 4px; border-radius: 4px; font-family: monospace; white-space: nowrap;">START</div>`;
+    if (point.isExcluded) {
+      bgStyle =
+        'background: #1e293b; border: 2px dashed #64748b; color: #94a3b8; opacity: 0.65;';
+    } else if (isStart) {
+      bgStyle =
+        'background: #065f46; border: 2.5px solid #10b981; color: #ffffff; box-shadow: 0 0 10px rgba(16,185,129,0.6);';
+      badgeHtml = `<div style="position: absolute; bottom: -15px; left: 50%; transform: translateX(-50%); background: #10b981; color: #022c22; font-size: 8px; font-weight: 900; padding: 0px 4px; border-radius: 4px; font-family: monospace; white-space: nowrap;">START</div>`;
     } else if (isEnd) {
-      bgStyle = 'background: #0e7490; border: 2.5px solid #06b6d4; color: #ffffff; box-shadow: 0 0 10px rgba(6,182,212,0.6);';
-      badgeHtml = `<div style="position: absolute; bottom: -16px; left: 50%; transform: translateX(-50%); background: #06b6d4; color: white; font-size: 8px; font-weight: 900; padding: 1px 4px; border-radius: 4px; font-family: monospace; white-space: nowrap;">END</div>`;
+      bgStyle =
+        'background: #0e7490; border: 2.5px solid #06b6d4; color: #ffffff; box-shadow: 0 0 10px rgba(6,182,212,0.6);';
+      badgeHtml = `<div style="position: absolute; bottom: -15px; left: 50%; transform: translateX(-50%); background: #06b6d4; color: #083344; font-size: 8px; font-weight: 900; padding: 0px 4px; border-radius: 4px; font-family: monospace; white-space: nowrap;">END</div>`;
     } else if (isOutlier) {
-      bgStyle = 'background: #78350f; border: 2.5px solid #f59e0b; color: #fef3c7; box-shadow: 0 0 10px rgba(245,158,11,0.5);';
-      badgeHtml = `<div style="position: absolute; top: -14px; left: 50%; transform: translateX(-50%); background: #f59e0b; color: #78350f; font-size: 8px; font-weight: 900; padding: 0px 3px; border-radius: 3px; font-family: monospace;">⚠️</div>`;
+      bgStyle =
+        'background: #78350f; border: 2.5px solid #f59e0b; color: #fef3c7; box-shadow: 0 0 10px rgba(245,158,11,0.5);';
+      badgeHtml = `<div style="position: absolute; top: -13px; left: 50%; transform: translateX(-50%); background: #f59e0b; color: #451a03; font-size: 8px; font-weight: 900; padding: 0px 3px; border-radius: 3px; font-family: monospace;">!</div>`;
     }
 
     return L.divIcon({
       className: 'custom-point-marker',
       html: `
         <div style="position: relative; display: flex; align-items: center; justify-content: center;">
-          <div style="width: 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 11px; font-family: monospace; cursor: grab; ${bgStyle}">
-            ${label}
+          <div style="width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 10px; font-family: monospace; cursor: ${
+            isVertexEditUnlocked ? 'grab' : 'pointer'
+          }; ${bgStyle}">
+            ${point.pointNumber}
           </div>
           ${badgeHtml}
         </div>
       `,
-      iconSize: [26, 26],
-      iconAnchor: [13, 13],
-      popupAnchor: [0, -13],
+      iconSize: [24, 24],
+      iconAnchor: [12, 12],
+      popupAnchor: [0, -12],
     });
   };
 
-  const validPoints = useMemo(() => {
-    return capturedPoints.filter(
-      (p): p is CapturedPoint =>
-        Boolean(p) &&
-        typeof p.lat === 'number' &&
-        typeof p.lng === 'number' &&
-        !isNaN(p.lat) &&
-        !isNaN(p.lng)
-    );
-  }, [capturedPoints]);
+  const validPoints = useMemo(
+    () =>
+      capturedPoints.filter(
+        (p): p is CapturedPoint =>
+          Boolean(p) &&
+          typeof p.lat === 'number' &&
+          typeof p.lng === 'number' &&
+          !isNaN(p.lat) &&
+          !isNaN(p.lng)
+      ),
+    [capturedPoints]
+  );
 
-  const activeValidPoints = useMemo(() => {
-    return validPoints.filter((p) => !p.isExcluded);
-  }, [validPoints]);
-
-  const polygonCoords = useMemo<[number, number][]>(() => {
-    return activeValidPoints.map((p) => [p.lat, p.lng]);
-  }, [activeValidPoints]);
+  const activeValidPoints = useMemo(
+    () => validPoints.filter((p) => !p.isExcluded),
+    [validPoints]
+  );
 
   const activePointsCount = activeValidPoints.length;
   const outlierIds = metrics?.outlierPointIds || [];
+  const renderRing = effectiveGeometry.renderRingLatLng;
 
   return (
-    <div className="relative w-full h-full bg-slate-950 font-sans">
+    <div
+      className={`relative w-full h-full bg-slate-950 font-sans ${
+        isMapTapCaptureEnabled ? 'cursor-crosshair' : ''
+      }`}
+    >
       <MapContainer
         center={defaultCenter}
         zoom={17}
@@ -302,10 +394,10 @@ export default function SurveyMap({
       >
         <TileLayer
           key={mapType}
-          attribution={tileLayers[mapType].attribution}
-          url={tileLayers[mapType].url}
+          attribution={TILE_LAYERS[mapType].attribution}
+          url={TILE_LAYERS[mapType].url}
           maxZoom={20}
-          maxNativeZoom={tileLayers[mapType].maxNativeZoom}
+          maxNativeZoom={TILE_LAYERS[mapType].maxNativeZoom}
         />
 
         {mapType === 'satellite' && (
@@ -323,10 +415,11 @@ export default function SurveyMap({
           centerOnUserTrigger={effectiveTrigger}
           onUserLocationFound={handleUserLocationFound}
           onMapClick={onMapClick}
+          isMapTapCaptureEnabled={isMapTapCaptureEnabled}
         />
 
-        {/* User Location Marker */}
-        {userLocation && !roverLocation && typeof userLocation.lat === 'number' && typeof userLocation.lng === 'number' && (
+        {/* User Device Location Marker */}
+        {userLocation && !roverLocation && (
           <Marker
             position={[userLocation.lat, userLocation.lng]}
             icon={userIcon}
@@ -334,7 +427,7 @@ export default function SurveyMap({
           >
             <Popup>
               <div className="p-1.5 text-xs font-mono text-slate-900">
-                <div className="font-bold text-emerald-700">📍 Your Device Location</div>
+                <div className="font-bold text-emerald-700">Device Location</div>
                 <div>Lat: {userLocation.lat.toFixed(6)}°</div>
                 <div>Lng: {userLocation.lng.toFixed(6)}°</div>
               </div>
@@ -343,46 +436,49 @@ export default function SurveyMap({
         )}
 
         {/* Rover Accuracy Circle */}
-        {roverLocation && showAccuracyCircle && typeof roverLocation.accuracy === 'number' && (
-          <Circle
-            center={[roverLocation.lat, roverLocation.lng]}
-            radius={roverLocation.accuracy}
-            pathOptions={{
-              color: '#2563eb',
-              fillColor: '#3b82f6',
-              fillOpacity: 0.1,
-              weight: 1,
-              dashArray: '3, 4',
-            }}
-          />
-        )}
+        {roverLocation &&
+          showAccuracyCircle &&
+          typeof roverLocation.accuracy === 'number' && (
+            <Circle
+              center={[roverLocation.lat, roverLocation.lng]}
+              radius={Math.max(0.2, roverLocation.accuracy)}
+              pathOptions={{
+                color: roverLocation.accuracy <= 0.1 ? '#10b981' : '#2563eb',
+                fillColor: roverLocation.accuracy <= 0.1 ? '#10b981' : '#3b82f6',
+                fillOpacity: 0.12,
+                weight: 1.2,
+                dashArray: '3, 4',
+              }}
+            />
+          )}
 
-        {/* Active Rover / Position Marker */}
-        {roverLocation && typeof roverLocation.lat === 'number' && typeof roverLocation.lng === 'number' && (
+        {/* Active Rover Position Marker */}
+        {roverLocation && (
           <Marker
             position={[roverLocation.lat, roverLocation.lng]}
             icon={roverIcon}
             zIndexOffset={1000}
           >
-            <Popup className="custom-popup">
-              <div className="p-2 text-xs font-mono text-slate-100 min-w-[180px]">
-                <div className="font-semibold text-blue-400 border-b pb-1 mb-1 border-slate-700">
-                  Active Position
+            <Popup>
+              <div className="p-1.5 text-xs font-mono text-slate-900 min-w-[180px]">
+                <div className="font-bold text-sky-700 border-b pb-1 mb-1 border-slate-200">
+                  {roverLocation.deviceId || 'GNSS Rover'}
                 </div>
-                <div className="space-y-1">
-                  <div>Lat: {roverLocation.lat.toFixed(7)}°</div>
-                  <div>Lng: {roverLocation.lng.toFixed(7)}°</div>
-                  {typeof roverLocation.accuracy === 'number' && (
-                    <div className="text-emerald-400">Accuracy: ±{roverLocation.accuracy.toFixed(2)}m</div>
-                  )}
-                </div>
+                <div>Lat: {roverLocation.lat.toFixed(7)}°</div>
+                <div>Lng: {roverLocation.lng.toFixed(7)}°</div>
+                {typeof roverLocation.accuracy === 'number' && (
+                  <div className="text-emerald-700 font-semibold">
+                    Accuracy: ±{roverLocation.accuracy.toFixed(2)}m (
+                    {roverLocation.fixType || 'GNSS'})
+                  </div>
+                )}
               </div>
             </Popup>
           </Marker>
         )}
 
         {/* Searched Place Marker */}
-        {searchedPlace && typeof searchedPlace.lat === 'number' && typeof searchedPlace.lng === 'number' && (
+        {searchedPlace && (
           <Marker
             position={[searchedPlace.lat, searchedPlace.lng]}
             icon={searchPlaceIcon}
@@ -397,44 +493,52 @@ export default function SurveyMap({
           </Marker>
         )}
 
-        {/* Live guide line from last captured point to active rover position */}
-        {roverLocation && validPoints.length > 0 && typeof roverLocation.lat === 'number' && typeof roverLocation.lng === 'number' && (
+        {/* Live guide line from last ACTIVE point to rover position */}
+        {roverLocation && activePointsCount > 0 && (
           <Polyline
             positions={[
-              [validPoints[validPoints.length - 1].lat, validPoints[validPoints.length - 1].lng],
+              [
+                activeValidPoints[activePointsCount - 1].lat,
+                activeValidPoints[activePointsCount - 1].lng,
+              ],
               [roverLocation.lat, roverLocation.lng],
             ]}
             pathOptions={{
               color: '#38bdf8',
               weight: 2,
-              dashArray: '4, 4',
-              opacity: 0.7,
+              dashArray: '4, 5',
+              opacity: 0.85,
             }}
           />
         )}
 
-        {/* Closing Boundary Loop Line (Connects Last Point #N back to Start #1) */}
-        {activePointsCount >= 3 && (
+        {/* Closing Boundary Loop Line */}
+        {activePointsCount >= 3 && effectiveGeometry.vertices.length >= 3 && (
           <Polyline
             positions={[
-              [activeValidPoints[activePointsCount - 1].lat, activeValidPoints[activePointsCount - 1].lng],
-              [activeValidPoints[0].lat, activeValidPoints[0].lng],
+              [
+                effectiveGeometry.vertices[effectiveGeometry.vertices.length - 1].lat,
+                effectiveGeometry.vertices[effectiveGeometry.vertices.length - 1].lng,
+              ],
+              [effectiveGeometry.vertices[0].lat, effectiveGeometry.vertices[0].lng],
             ]}
             pathOptions={{
-              color: '#f59e0b',
-              weight: 2,
-              dashArray: '6, 6',
+              color: metrics?.isLoopClosed ? '#10b981' : '#f59e0b',
+              weight: 2.2,
+              dashArray: metrics?.isLoopClosed ? undefined : '6, 6',
               opacity: 0.95,
             }}
           >
             <Popup>
               <div className="p-2 text-xs font-mono text-slate-900 space-y-1">
-                <div className="font-bold text-amber-700 border-b pb-1 border-slate-300">
-                  ⚡ Loop Closing Edge (P{activePointsCount} ➔ P1)
+                <div className="font-bold text-amber-700 border-b pb-1 border-slate-200">
+                  Loop Closing Edge (P{effectiveGeometry.vertices.length} → P1)
                 </div>
                 {metrics && (
                   <div>
-                    Closing Gap: <strong className="text-amber-900">{metrics.closureDistanceMeters.toFixed(2)} meters</strong> ({metrics.closureBearingDegrees.toFixed(1)}°)
+                    Closing Gap:{' '}
+                    <strong>{metrics.closureDistanceMeters.toFixed(2)} m</strong> (
+                    {metrics.closureBearingDegrees.toFixed(1)}°)
                   </div>
                 )}
               </div>
@@ -442,42 +546,45 @@ export default function SurveyMap({
           </Polyline>
         )}
 
-        {/* Enclosed Land Area Polygon (when 3 or more points exist) */}
-        {activePointsCount >= 3 && (
+        {/* Enclosed Land Area Polygon (matches active Shape Mode!) */}
+        {activePointsCount >= 3 && renderRing.length >= 3 && (
           <Polygon
-            positions={polygonCoords}
+            positions={renderRing}
             pathOptions={{
               color: metrics?.hasKinks ? '#f59e0b' : '#0284c7',
               weight: 2.5,
               fillColor: metrics?.hasKinks ? '#fbbf24' : '#38bdf8',
-              fillOpacity: 0.22,
+              fillOpacity: 0.24,
             }}
           >
             <Popup>
-              <div className="p-2.5 text-xs font-mono text-slate-900 space-y-1">
-                <div className="font-bold text-sky-800 border-b pb-1 border-slate-300 flex items-center justify-between">
-                  <span>📐 Survey Boundary Parcel</span>
-                  {metrics?.hasKinks && (
-                    <span className="text-[10px] bg-amber-100 text-amber-800 px-1 rounded font-bold">Unkinked</span>
-                  )}
+              <div className="p-2 text-xs font-mono text-slate-900 space-y-1">
+                <div className="font-bold text-sky-800 border-b pb-1 border-slate-200 flex items-center justify-between gap-2">
+                  <span>Survey Boundary Parcel</span>
+                  <span className="text-[10px] bg-sky-100 text-sky-800 px-1.5 rounded">
+                    {polygonDisplayMode}
+                  </span>
                 </div>
                 {metrics && (
                   <>
                     <div className="font-bold text-slate-900 text-sm">
-                      {metrics.areaSqMeters.toLocaleString(undefined, { maximumFractionDigits: 1 })} m²
+                      {metrics.areaSqMeters.toLocaleString(undefined, {
+                        maximumFractionDigits: 1,
+                      })}{' '}
+                      m²
                     </div>
                     <div className="text-slate-700 font-semibold">
-                      {metrics.areaAcres.toFixed(3)} Acres | {metrics.areaHectares.toFixed(3)} Ha
+                      {formatHectareAreSqm(metrics.areaSqMeters)}
                     </div>
-                    <div className="text-amber-800 font-medium">
-                      {metrics.areaGuntha.toFixed(2)} Guntha | {metrics.areaBigha.toFixed(3)} Bigha
+                    <div className="text-slate-700">
+                      {metrics.areaAcres.toFixed(4)} Acres | {metrics.areaGuntha.toFixed(2)} Guntha
                     </div>
                     <div className="text-slate-600 border-t pt-1 mt-1">
-                      Perimeter: {metrics.perimeterMeters.toFixed(1)}m ({metrics.perimeterFeet.toFixed(1)} ft)
+                      Perimeter: {metrics.perimeterMeters.toFixed(2)} m (
+                      {metrics.perimeterFeet.toFixed(1)} ft)
                     </div>
                   </>
                 )}
-                <div className="text-[10px] text-slate-500">Vertices: {activePointsCount} points</div>
               </div>
             </Popup>
           </Polygon>
@@ -486,51 +593,75 @@ export default function SurveyMap({
         {/* Polyline for 2 points */}
         {activePointsCount === 2 && (
           <Polyline
-            positions={polygonCoords}
-            pathOptions={{
-              color: '#0284c7',
-              weight: 2.5,
-            }}
+            positions={activeValidPoints.map((p) => [p.lat, p.lng])}
+            pathOptions={{ color: '#0284c7', weight: 2.5 }}
           />
         )}
 
-        {/* Boundary Vertex Markers (Draggable for Manual Editing!) */}
+        {/* Highlight self-intersection points */}
+        {metrics?.kinkCoordinates?.map((coord, i) => (
+          <Marker
+            key={`kink_${i}`}
+            position={coord}
+            icon={kinkIcon}
+            zIndexOffset={1200}
+          >
+            <Popup>
+              <div className="p-1.5 text-xs font-mono text-rose-800 font-bold">
+                Self-Intersection Crossing #{i + 1}
+              </div>
+            </Popup>
+          </Marker>
+        ))}
+
+        {/* Boundary Vertex Markers */}
         {validPoints.map((point) => {
           const isOutlier = outlierIds.includes(point.id);
-          const safeLat = typeof point.lat === 'number' ? point.lat.toFixed(7) : '0.0000000';
-          const safeLng = typeof point.lng === 'number' ? point.lng.toFixed(7) : '0.0000000';
-
           return (
             <Marker
               key={point.id}
               position={[point.lat, point.lng]}
               icon={createCustomPointIcon(point, validPoints.length, isOutlier)}
-              draggable={true}
+              draggable={isVertexEditUnlocked}
               eventHandlers={{
-                click: () => onSelectPoint && onSelectPoint(point),
+                click: () => onSelectPoint?.(point),
                 dragend: (e) => {
-                  const marker = e.target;
-                  const pos = marker.getLatLng();
-                  if (onUpdatePointLocation) {
-                    onUpdatePointLocation(point.id, pos.lat, pos.lng);
-                  }
+                  const pos = e.target.getLatLng();
+                  onUpdatePointLocation?.(
+                    point.id,
+                    Number(pos.lat.toFixed(7)),
+                    Number(pos.lng.toFixed(7))
+                  );
                 },
               }}
             >
               <Popup>
-                <div className="p-1.5 text-xs font-mono text-slate-100 min-w-[160px]">
-                  <div className="font-semibold text-sky-400 border-b border-slate-700 pb-1 mb-1 flex items-center justify-between">
-                    <span>Point #{point.pointNumber} {point.pointNumber === 1 ? '(START)' : point.pointNumber === validPoints.length ? '(END)' : ''}</span>
-                    <span className="text-[9px] bg-slate-800 px-1 py-0.5 rounded text-slate-400">Draggable</span>
+                <div className="p-1.5 text-xs font-mono text-slate-900 min-w-[175px]">
+                  <div className="font-bold text-sky-700 border-b border-slate-200 pb-1 mb-1 flex items-center justify-between gap-2">
+                    <span>
+                      Point #{point.pointNumber}
+                      {point.pointNumber === 1
+                        ? ' (START)'
+                        : point.pointNumber === validPoints.length
+                        ? ' (END)'
+                        : ''}
+                    </span>
+                    <span className="text-[9px] bg-slate-100 px-1.5 py-0.5 rounded text-slate-600">
+                      {isVertexEditUnlocked ? 'Draggable' : 'Locked'}
+                    </span>
                   </div>
-                  <div>Lat: {safeLat}°</div>
-                  <div>Lng: {safeLng}°</div>
-                  {isOutlier && (
-                    <div className="text-amber-400 text-[10px] font-bold mt-1">
-                      ⚠️ Potential GPS Outlier Spike
+                  <div>Lat: {point.lat.toFixed(7)}°</div>
+                  <div>Lng: {point.lng.toFixed(7)}°</div>
+                  {typeof point.accuracy === 'number' && (
+                    <div className="text-emerald-700">
+                      Acc: ±{point.accuracy.toFixed(2)}m ({point.fixType || 'GNSS'})
                     </div>
                   )}
-                  <div className="text-[10px] text-slate-400 mt-1">Drag marker on map to adjust location</div>
+                  {isOutlier && (
+                    <div className="text-amber-700 text-[10px] font-bold mt-1">
+                      Potential GPS Outlier Spike
+                    </div>
+                  )}
                 </div>
               </Popup>
             </Marker>
@@ -538,79 +669,119 @@ export default function SurveyMap({
         })}
       </MapContainer>
 
-
-      {/* Floating Map Controls (Mobile Top-Left below search/banners, Desktop Bottom-Left) */}
-      <div className="absolute top-28 left-3 z-[440] md:top-auto md:bottom-6 md:left-6 flex items-center space-x-2 font-sans pointer-events-auto">
-        <div className="bg-slate-900/90 backdrop-blur-md border border-slate-800 rounded-xl p-1.5 flex items-center space-x-1.5 shadow-xl shrink-0">
-          <button
-            onClick={() => setLocalCenterTrigger((prev) => prev + 1)}
-            title="Center Map on Active Position"
-            className="hidden md:flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium rounded-lg text-slate-200 hover:text-white bg-blue-600 hover:bg-blue-500 shadow-sm transition"
-          >
-            <LocateFixed className="w-3.5 h-3.5" />
-            <span>Center Location</span>
-          </button>
-
-          <button
-            onClick={() =>
-              setMapType(
-                mapType === 'osm'
-                  ? 'street'
-                  : mapType === 'street'
-                  ? 'topo'
-                  : mapType === 'topo'
-                  ? 'satellite'
-                  : 'osm'
-              )
-            }
-            title="Switch Map Style"
-            className="flex items-center space-x-1 px-2.5 py-1.5 text-xs font-medium rounded-lg text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 transition"
-          >
-            <Layers className="w-3.5 h-3.5 text-sky-400" />
-            <span className="capitalize">{mapType}</span>
-          </button>
-
-          <button
-            onClick={onToggleAutoFollow}
-            title={autoFollow ? 'Auto-follow active position' : 'Free camera'}
-            className={`px-2.5 py-1.5 text-xs font-medium rounded-lg transition ${
-              autoFollow
-                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                : 'bg-slate-800 text-slate-400 hover:text-white'
-            }`}
-          >
-            {autoFollow ? 'Following' : 'Free Cam'}
-          </button>
-        </div>
-      </div>
-
-      {/* Land Parcel Area HUD Badge (Mobile: Top Center below search; Desktop: Bottom Left) */}
-      {metrics && activePointsCount >= 3 && (
-        <div className="absolute top-14 left-3 right-3 md:top-auto md:right-auto md:bottom-6 md:left-[22rem] z-[445] pointer-events-auto font-sans flex justify-center md:block animate-in fade-in slide-in-from-top-2 duration-200">
-          <div className="bg-slate-900/95 backdrop-blur-md border border-sky-500/40 rounded-xl p-2 px-3 flex items-center space-x-2.5 text-white shadow-2xl max-w-full">
-            <div className="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
-              <span className="text-sm">📐</span>
-            </div>
-            <div className="flex flex-col min-w-0">
-              <div className="flex items-center space-x-1.5">
-                <span className="text-[10px] font-extrabold text-sky-400 font-mono tracking-wider uppercase truncate">
-                  Land Parcel Area
-                </span>
-                {metrics.hasKinks && (
-                  <span className="text-[9px] bg-amber-500/20 text-amber-300 px-1 rounded border border-amber-500/40 font-mono font-bold shrink-0">
-                    UNKINKED
+      {/* Non-overlapping Bottom-Left Map Toolbar & Parcel HUD Stack */}
+      {!compactControls && (
+        <div className="pointer-events-none fixed left-3 bottom-[4.4rem] md:absolute md:bottom-4 md:left-4 md:right-[27rem] z-[420] flex flex-col items-start gap-2">
+          {/* Parcel Area Summary HUD Pill (Desktop/Tablet, and compact on mobile) */}
+          {!hideHudBadge && metrics && activePointsCount >= 3 && (
+            <div className="pointer-events-auto bg-slate-900/95 backdrop-blur-md border border-cyan-500/40 rounded-xl px-3 py-2 flex items-center gap-2.5 text-white shadow-xl max-w-[calc(100vw-1.5rem)] md:max-w-xl">
+              <div className="flex flex-col min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] font-bold text-cyan-400 font-mono uppercase tracking-wider">
+                    Parcel Area ({polygonDisplayMode.replace('_', ' ')})
                   </span>
-                )}
-              </div>
-              <div className="flex items-baseline space-x-1.5 font-mono truncate">
-                <span className="text-xs md:text-sm font-extrabold text-white">
-                  {metrics.areaSqMeters.toLocaleString(undefined, { maximumFractionDigits: 1 })} m²
-                </span>
-                <span className="text-[10px] md:text-[11px] text-amber-300 font-semibold truncate">
-                  ({metrics.areaAcres.toFixed(3)} Ac | {metrics.areaHectares.toFixed(3)} Ha | {metrics.areaGuntha.toFixed(1)} Guntha)
-                </span>
+                  {metrics.hasKinks && (
+                    <span className="text-[9px] bg-amber-500/20 text-amber-300 px-1.5 py-0.2 rounded border border-amber-500/40 font-mono font-bold flex items-center gap-0.5">
+                      <AlertTriangle className="w-2.5 h-2.5" />
+                      {metrics.kinkCount} Kink
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 font-mono">
+                  <span className="text-xs sm:text-sm font-extrabold text-white">
+                    {metrics.areaSqMeters.toLocaleString(undefined, { maximumFractionDigits: 1 })} m²
+                  </span>
+                  <span className="text-[10px] sm:text-[11px] text-amber-300 font-semibold">
+                    {formatHectareAreSqm(metrics.areaSqMeters)} • {metrics.areaAcres.toFixed(3)} Ac •{' '}
+                    {metrics.areaGuntha.toFixed(1)} Guntha
+                  </span>
+                </div>
               </div>
             </div>
+          )}
+
+          {/* Map Action Toolbar */}
+          <div className="pointer-events-auto bg-slate-900/95 backdrop-blur-md border border-slate-700/80 rounded-xl p-1 flex flex-wrap items-center gap-1 shadow-xl max-w-[calc(100vw-1.5rem)]">
+            <button
+              onClick={() => setLocalCenterTrigger((prev) => prev + 1)}
+              title="Center Map on Active Position"
+              className="hidden md:flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg text-white bg-cyan-600 hover:bg-cyan-500 transition"
+            >
+              <LocateFixed className="w-3.5 h-3.5" />
+              <span>Center</span>
+            </button>
+
+            <button
+              onClick={cycleMapStyle}
+              title="Switch Basemap Layer"
+              className="flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-lg text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 transition"
+            >
+              <Layers className="w-3.5 h-3.5 text-sky-400" />
+              <span className="capitalize">{mapType}</span>
+            </button>
+
+            <button
+              onClick={onToggleAutoFollow}
+              title={autoFollow ? 'Auto-follow active rover' : 'Free camera'}
+              className={`flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-lg transition ${
+                autoFollow
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  : 'bg-slate-800 text-slate-300 hover:text-white'
+              }`}
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+              <span>{autoFollow ? 'Follow' : 'Free'}</span>
+            </button>
+
+            {onToggleMapTapCapture && (
+              <button
+                onClick={onToggleMapTapCapture}
+                title="Toggle tapping map to manually place boundary points"
+                className={`flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-lg transition ${
+                  isMapTapCaptureEnabled
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'bg-slate-800 text-slate-300 hover:text-white'
+                }`}
+              >
+                <MousePointerClick className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {isMapTapCaptureEnabled ? 'Tap Plot: ON' : 'Tap Plot'}
+                </span>
+              </button>
+            )}
+
+            {onToggleVertexEditUnlocked && (
+              <button
+                onClick={onToggleVertexEditUnlocked}
+                title="Lock or unlock dragging boundary vertices"
+                className={`flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-lg transition ${
+                  isVertexEditUnlocked
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-slate-800 text-slate-300 hover:text-white'
+                }`}
+              >
+                {isVertexEditUnlocked ? (
+                  <Unlock className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {isVertexEditUnlocked ? 'Drag Unlocked' : 'Pins Locked'}
+                </span>
+              </button>
+            )}
+
+            <button
+              onClick={() => setShowAccuracyCircle((prev) => !prev)}
+              title="Toggle GNSS Accuracy Ring"
+              className={`px-2 py-1.5 text-[11px] font-mono rounded-lg transition ${
+                showAccuracyCircle
+                  ? 'bg-slate-800 text-cyan-300 border border-cyan-500/30'
+                  : 'bg-slate-800/60 text-slate-500'
+              }`}
+            >
+              ±Ring
+            </button>
           </div>
         </div>
       )}

@@ -1,8 +1,8 @@
 import { GeocodedPlace } from '@/types/survey';
 
 /**
- * Perform forward geocoding: search for place names, cities, or addresses.
- * Uses free OpenStreetMap Nominatim by default (no API key required).
+ * Perform forward geocoding: search for place names, villages, cities, or addresses.
+ * Uses OpenStreetMap Nominatim (browser fetch without forbidden User-Agent header).
  */
 export async function searchPlaces(
   query: string,
@@ -13,52 +13,6 @@ export async function searchPlaces(
 
   const trimmed = query.trim();
 
-  if (provider === 'nominatim' || !apiKey) {
-    try {
-      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
-        trimmed
-      )}&limit=6&addressdetails=1`;
-      
-      const response = await fetch(url, {
-        headers: {
-          'Accept-Language': 'en',
-          'User-Agent': 'GeoVerify-WebGIS-LandSurveyApp/1.0',
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error(`Nominatim error ${response.status}`);
-      }
-
-      const data = await response.json();
-      return data.map((item: any) => {
-        const addr = item.address || {};
-        const shortName =
-          addr.road || addr.suburb || addr.city || addr.town || addr.village || item.display_name.split(',')[0];
-        
-        return {
-          placeId: String(item.place_id),
-          displayName: item.display_name,
-          shortName,
-          lat: parseFloat(item.lat),
-          lng: parseFloat(item.lon),
-          category: item.type || item.class,
-          addressDetails: {
-            city: addr.city || addr.town || addr.village,
-            state: addr.state,
-            country: addr.country,
-            road: addr.road,
-            postcode: addr.postcode,
-          },
-        };
-      });
-    } catch (err) {
-      console.error('Failed to search places with Nominatim:', err);
-      return [];
-    }
-  }
-
-  // Mapbox Geocoding Provider
   if (provider === 'mapbox' && apiKey) {
     try {
       const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(
@@ -81,39 +35,96 @@ export async function searchPlaces(
     }
   }
 
-  return [];
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
+      trimmed
+    )}&limit=6&addressdetails=1`;
+
+    const response = await fetch(url, {
+      headers: {
+        Accept: 'application/json',
+        'Accept-Language': 'en',
+      },
+    });
+
+    if (!response.ok) {
+      throw new Error(`Nominatim error ${response.status}`);
+    }
+
+    const data = await response.json();
+    return data.map((item: any) => {
+      const addr = item.address || {};
+      const shortName =
+        addr.road ||
+        addr.suburb ||
+        addr.village ||
+        addr.town ||
+        addr.city ||
+        item.display_name.split(',')[0];
+
+      return {
+        placeId: String(item.place_id),
+        displayName: item.display_name,
+        shortName,
+        lat: parseFloat(item.lat),
+        lng: parseFloat(item.lon),
+        category: item.type || item.class,
+        addressDetails: {
+          city: addr.city || addr.town || addr.village,
+          state: addr.state,
+          country: addr.country,
+          road: addr.road,
+          postcode: addr.postcode,
+        },
+      };
+    });
+  } catch (err) {
+    console.error('Failed to search places with Nominatim:', err);
+    return [];
+  }
 }
 
 /**
- * Reverse geocode latitude/longitude into human-readable place name
+ * Reverse geocode latitude/longitude into structured place details
  */
-export async function reverseGeocode(
+export async function reverseGeocodeDetails(
   lat: number,
-  lng: number,
-  apiKey?: string,
-  provider: 'nominatim' | 'mapbox' | 'google' = 'nominatim'
-): Promise<string | null> {
+  lng: number
+): Promise<{
+  label: string;
+  state: string;
+  district: string;
+  tehsil: string;
+  village: string;
+} | null> {
   try {
     const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`;
     const response = await fetch(url, {
       headers: {
+        Accept: 'application/json',
         'Accept-Language': 'en',
-        'User-Agent': 'GeoVerify-WebGIS-LandSurveyApp/1.0',
       },
     });
 
     if (!response.ok) return null;
 
     const data = await response.json();
-    if (data && data.display_name) {
-      const addr = data.address || {};
-      const road = addr.road || addr.pedestrian || addr.suburb || '';
-      const area = addr.city || addr.town || addr.village || addr.county || '';
-      const country = addr.country || '';
-      const parts = [road, area, country].filter(Boolean);
-      return parts.length > 0 ? parts.join(', ') : data.display_name;
-    }
-    return null;
+    if (!data) return null;
+
+    const addr = data.address || {};
+    const village = addr.village || addr.hamlet || addr.suburb || addr.town || addr.city || '';
+    const tehsil = addr.county || addr.subdistrict || addr.city_district || '';
+    const district = addr.state_district || addr.district || addr.city || '';
+    const state = addr.state || '';
+    const parts = [addr.road || village, district, state, addr.country].filter(Boolean);
+
+    return {
+      label: parts.length > 0 ? parts.join(', ') : data.display_name || '',
+      state,
+      district,
+      tehsil,
+      village,
+    };
   } catch (err) {
     console.error('Failed reverse geocoding:', err);
     return null;
