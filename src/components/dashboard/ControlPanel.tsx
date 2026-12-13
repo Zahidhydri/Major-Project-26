@@ -337,8 +337,9 @@ export default function ControlPanel({
       </div>
 
       {!isDesktopCollapsed && (
-        <div className="flex flex-col flex-1 overflow-hidden min-h-0">
-          {/* Live GNSS & NTRIP Telemetry HUD */}
+        <>
+          <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
+            {/* Live GNSS & NTRIP Telemetry HUD */}
           <div className="p-3 bg-slate-950/50 border-b border-slate-800 shrink-0 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5 font-mono">
@@ -580,8 +581,8 @@ export default function ControlPanel({
             </button>
           </div>
 
-          {/* Scrollable Tab Body */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-3 min-h-[150px]">
+          {/* Tab Content Body */}
+          <div className="p-3 space-y-3 flex-1">
             {/* TAB 1: METRICS */}
             {activeTab === 'metrics' && (
               <div className="space-y-2.5">
@@ -924,6 +925,11 @@ export default function ControlPanel({
             {/* TAB 3: VERTICES */}
             {activeTab === 'points' && (
               <div className="space-y-1.5">
+                {capturedPoints.length > 0 && (
+                  <div className="text-[10px] text-cyan-300/90 bg-cyan-950/40 border border-cyan-800/50 rounded-lg px-2.5 py-1.5 font-mono">
+                    Tip: Drag any numbered pin directly on the map to adjust a misplaced corner, or click ✎ below.
+                  </div>
+                )}
                 {capturedPoints.length > 0 ? (
                   capturedPoints.map((point) => {
                     const isOutlier = metrics?.outlierPointIds.includes(point.id);
@@ -1077,8 +1083,9 @@ export default function ControlPanel({
               </div>
             )}
           </div>
+          </div>
 
-          {/* Footer: Official PDF Report, Exports & Registry */}
+          {/* Pinned Footer: Official PDF Report, Exports & Registry (Always Visible) */}
           <div className="p-3 bg-slate-950 border-t border-slate-800 space-y-2 shrink-0">
             <button
               onClick={handleGeneratePdf}
@@ -1159,7 +1166,7 @@ export default function ControlPanel({
               </button>
             </div>
           </div>
-        </div>
+        </>
       )}
 
       {/* Reset Confirmation Modal */}

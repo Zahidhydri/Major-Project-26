@@ -1,8 +1,9 @@
 'use client';
 
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
+import jsQR from 'jsqr';
 import DynamicMap from '@/components/map/DynamicMap';
 import {
   ShieldCheck,
@@ -13,6 +14,10 @@ import {
   MapPin,
   FileCheck2,
   Loader2,
+  QrCode,
+  Camera,
+  CameraOff,
+  ImageUp,
 } from 'lucide-react';
 import {
   CanonicalVerificationPayload,
@@ -32,7 +37,39 @@ function VerifyContent() {
   const [computedHash, setComputedHash] = useState('');
   const [errorReason, setErrorReason] = useState('');
 
-  const runVerification = async (id: string, hash: string, token: string) => {
+  // QR Scanner states
+  const [isScanningCamera, setIsScanningCamera] = useState(false);
+  const [scannerError, setScannerError] = useState<string | null>(null);
+  const [scannedTextNotice, setScannedTextNotice] = useState<string | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+
+  const stopCameraScanner = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setIsScanningCamera(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopCameraScanner();
+    };
+  }, [stopCameraScanner]);
+
+  const runVerification = useCallback(async (id: string, hash: string, token: string) => {
     setStatus('checking');
     setErrorReason('');
 
@@ -50,7 +87,6 @@ function VerifyContent() {
       return;
     }
 
-    // Fallback: Check local verification registry by Report ID
     if (id && typeof window !== 'undefined') {
       try {
         const raw = localStorage.getItem('geoverify_verification_registry_v1');
@@ -89,14 +125,159 @@ function VerifyContent() {
           }
         }
       } catch {
-        // ignore parse error
+        // ignore
       }
     }
 
     setStatus('invalid');
     setErrorReason(
-      'Unable to verify: scan the QR code from a GeoVerify PDF report or provide both Report ID and SHA-256 hash.'
+      'Unable to verify: scan a valid GeoVerify QR code or enter a valid Report ID and SHA-256 hash.'
     );
+  }, []);
+
+  const handleDecodedQrText = useCallback(
+    (rawText: string) => {
+      setScannerError(null);
+      setScannedTextNotice('QR code detected! Verifying certificate...');
+
+      let id = '';
+      let hash = '';
+      let token = '';
+
+      try {
+        const normalized = rawText.startsWith('http')
+          ? rawText
+          : rawText.startsWith('/')
+          ? `https://geoverify.local${rawText}`
+          : rawText.includes('id=') || rawText.includes('hash=')
+          ? `https://geoverify.local/verify?${rawText.replace(/^\?/, '')}`
+          : '';
+
+        if (normalized) {
+          const parsedUrl = new URL(normalized);
+          id = parsedUrl.searchParams.get('id') || '';
+          hash = parsedUrl.searchParams.get('hash') || '';
+          token = parsedUrl.searchParams.get('d') || '';
+        } else {
+          const maybeJson = JSON.parse(rawText);
+          id = maybeJson.id || '';
+          hash = maybeJson.hash || '';
+          token = maybeJson.d || '';
+        }
+      } catch {
+        // Not a URL or JSON
+      }
+
+      if (!id && !hash && !token) {
+        setScannedTextNotice(null);
+        setScannerError('Scanned QR code is not a recognized GeoVerify certificate.');
+        return;
+      }
+
+      stopCameraScanner();
+      setReportIdInput(id);
+      setHashInput(hash);
+      setTokenInput(token);
+      runVerification(id, hash, token);
+    },
+    [runVerification, stopCameraScanner]
+  );
+
+  const startCameraScanner = async () => {
+    setScannerError(null);
+    setScannedTextNotice(null);
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setScannerError('Camera access is not supported in this browser/context. Use "Upload QR Image" instead.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setIsScanningCamera(true);
+
+      setTimeout(() => {
+        if (!videoRef.current) return;
+        videoRef.current.srcObject = stream;
+        videoRef.current.setAttribute('playsinline', 'true');
+        videoRef.current.play().catch(() => {});
+
+        const scanFrame = () => {
+          const video = videoRef.current;
+          const canvas = canvasRef.current;
+          if (!video || !canvas || !streamRef.current) return;
+
+          if (video.readyState === video.HAVE_ENOUGH_DATA && video.videoWidth > 0) {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            if (ctx) {
+              ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+              const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+              const code = jsQR(imgData.data, imgData.width, imgData.height, {
+                inversionAttempts: 'attemptBoth',
+              });
+              if (code && code.data) {
+                handleDecodedQrText(code.data);
+                return;
+              }
+            }
+          }
+          rafRef.current = requestAnimationFrame(scanFrame);
+        };
+
+        rafRef.current = requestAnimationFrame(scanFrame);
+      }, 100);
+    } catch (err: any) {
+      stopCameraScanner();
+      setScannerError(
+        `Unable to open camera (${err?.message || 'permission denied'}). You can upload a QR screenshot instead.`
+      );
+    }
+  };
+
+  const handleUploadQrImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setScannerError(null);
+    setScannedTextNotice(null);
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const maxDim = 1600;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) {
+          setScannerError('Could not initialize canvas to read QR image.');
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const code = jsQR(imgData.data, imgData.width, imgData.height, {
+          inversionAttempts: 'attemptBoth',
+        });
+        if (code && code.data) {
+          handleDecodedQrText(code.data);
+        } else {
+          setScannerError(
+            'No QR code found in the selected image. Try cropping closer to the QR code on the PDF.'
+          );
+        }
+      };
+      img.onerror = () => setScannerError('Failed to decode selected image file.');
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
   useEffect(() => {
@@ -109,7 +290,7 @@ function VerifyContent() {
       setTokenInput(d);
       runVerification(id, hash, d);
     }
-  }, [searchParams]);
+  }, [searchParams, runVerification]);
 
   const mapPoints: CapturedPoint[] = (payload?.pts || []).map(([lat, lng], idx) => ({
     id: `v_${idx}`,
@@ -136,13 +317,94 @@ function VerifyContent() {
               <span>GeoVerify Cryptographic Verification Portal</span>
             </h1>
             <p className="text-[10px] text-slate-400 font-mono">
-              DILRMP / ULPIN Survey Certificate SHA-256 Authenticity Check
+              Scan Certificate QR Code or Verify SHA-256 Digest
             </p>
           </div>
         </div>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 space-y-6">
+      <main className="flex-1 max-w-6xl w-full mx-auto p-4 sm:p-6 space-y-5">
+        {/* QR Code Scanner Section */}
+        <section className="bg-slate-900/85 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
+                <QrCode className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-white">QR Certificate Scanner</h2>
+                <p className="text-[11px] text-slate-400">
+                  Scan the QR code printed on a GeoVerify PDF report using your camera or upload a screenshot.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {isScanningCamera ? (
+                <button
+                  type="button"
+                  onClick={stopCameraScanner}
+                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 transition shadow"
+                >
+                  <CameraOff className="w-4 h-4" />
+                  <span>Stop Camera</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={startCameraScanner}
+                  className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-1.5 transition shadow"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>Scan QR with Camera</span>
+                </button>
+              )}
+
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleUploadQrImage}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => imageInputRef.current?.click()}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition"
+              >
+                <ImageUp className="w-4 h-4 text-emerald-400" />
+                <span>Upload QR Image</span>
+              </button>
+            </div>
+          </div>
+
+          {scannerError && (
+            <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs font-mono">
+              {scannerError}
+            </div>
+          )}
+
+          {scannedTextNotice && (
+            <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-200 text-xs font-mono">
+              {scannedTextNotice}
+            </div>
+          )}
+
+          {isScanningCamera && (
+            <div className="relative mx-auto max-w-md rounded-2xl overflow-hidden border-2 border-cyan-500/60 bg-black shadow-2xl">
+              <video ref={videoRef} className="w-full h-64 sm:h-72 object-cover" muted />
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div className="w-44 h-44 border-2 border-cyan-400 rounded-2xl shadow-[0_0_0_9999px_rgba(2,6,23,0.55)]" />
+              </div>
+              <div className="absolute bottom-2 inset-x-0 text-center text-[11px] font-mono text-cyan-200">
+                Align PDF QR code inside the frame
+              </div>
+            </div>
+          )}
+
+          <canvas ref={canvasRef} className="hidden" />
+        </section>
+
         {/* Manual Lookup Form */}
         <form
           onSubmit={(e) => {
@@ -303,7 +565,7 @@ function VerifyContent() {
             <MapPin className="w-8 h-8 text-cyan-400 mx-auto opacity-80" />
             <h2 className="text-sm font-bold text-white">Ready to Verify Any GeoVerify PDF Certificate</h2>
             <p className="text-xs text-slate-400 max-w-lg mx-auto">
-              Scan the QR code printed on a GeoVerify Cadastral Survey PDF, or enter the Report ID and SHA-256 hash above to verify parcel boundaries and area integrity.
+              Use &quot;Scan QR with Camera&quot;, upload a QR screenshot, or enter the Report ID and SHA-256 hash above to verify parcel boundaries and area integrity.
             </p>
           </div>
         )}
@@ -326,4 +588,3 @@ export default function VerifyPage() {
     </Suspense>
   );
 }
-

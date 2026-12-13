@@ -103,9 +103,9 @@ export default function DashboardPage() {
   const [centerOnUserTrigger, setCenterOnUserTrigger] = useState(0);
   const [isPanelOpen, setIsPanelOpen] = useState(false); // Closed by default on mobile so map is visible first!
 
-  // Map interaction safety toggles
+  // Map interaction safety toggles (vertices draggable by default so field mistakes can be adjusted)
   const [isMapTapCaptureEnabled, setIsMapTapCaptureEnabled] = useState(false);
-  const [isVertexEditUnlocked, setIsVertexEditUnlocked] = useState(false);
+  const [isVertexEditUnlocked, setIsVertexEditUnlocked] = useState(true);
 
   // Polygon Geometry, DILRMP Property & Active Loaded Project State
   const [polygonDisplayMode, setPolygonDisplayMode] = useState<PolygonDisplayMode>('captured');

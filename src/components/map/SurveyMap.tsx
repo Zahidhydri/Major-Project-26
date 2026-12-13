@@ -191,7 +191,7 @@ export default function SurveyMap({
   onMapClick,
   isMapTapCaptureEnabled = false,
   onToggleMapTapCapture,
-  isVertexEditUnlocked = false,
+  isVertexEditUnlocked = true,
   onToggleVertexEditUnlocked,
   compactControls = false,
   hideHudBadge = false,
@@ -619,10 +619,12 @@ export default function SurveyMap({
           const isOutlier = outlierIds.includes(point.id);
           return (
             <Marker
-              key={point.id}
+              key={`${point.id}_${isVertexEditUnlocked ? 'drag' : 'lock'}`}
               position={[point.lat, point.lng]}
               icon={createCustomPointIcon(point, validPoints.length, isOutlier)}
               draggable={isVertexEditUnlocked}
+              autoPan={true}
+              zIndexOffset={950}
               eventHandlers={{
                 click: () => onSelectPoint?.(point),
                 dragend: (e) => {
