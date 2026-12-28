@@ -6,4 +6,4 @@ build/
 .env
 .vercel
 *.tsbuildinfo
-docs/*.docx
+docs/
