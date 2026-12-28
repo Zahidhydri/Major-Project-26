@@ -12,14 +12,14 @@ A real-time IoT Land Surveying & Cadastral Verification WebGIS platform built wi
 +-----------------------------------+                                   |
                                                                         v
 +-----------------------------------+       Push NTRIP Config (JSON)    |
-|  ESP32 + 7Semi LC29H RTK Rover    | <--- MQTT: geoverify/demo/zahid/ntrip-config
+|  ESP32 + 7Semi LC29H RTK Rover    | <--- MQTT: geoverify/demo/group1/ntrip-config
 |  (OLED + Tactile Capture Button)  |
 +-----------------+-----------------+
                   | Telemetry + "capture": true (JSON)
                   v
 +-----------------------------------------------------------------------+
 |         MQTT Broker (wss://broker.hivemq.com:8884/mqtt)               |
-|         Topic: geoverify/demo/zahid/location                          |
+|         Topic: geoverify/demo/group1/location                         |
 +---------------------------------+-------------------------------------+
                                   |
          +------------------------+------------------------+
@@ -39,7 +39,7 @@ A real-time IoT Land Surveying & Cadastral Verification WebGIS platform built wi
 ### 1. WebGIS Survey Dashboard (`/`)
 - **Multi-Source GNSS Input**: Supports **ESP32 + 7Semi LC29H RTK (MQTT)**, **Mobile Device GPS**, and **Built-in Geodesic Emulator (WASD / Arrow keys / D-Pad)**.
 - **DILRMP & ULPIN (Bhu-Aadhaar) Metadata**: Property Name, 14-digit ULPIN (with centroid-based Geo-ULPIN preview generator), Khasra/Survey No., Khata No., Village/Mouza, Tehsil, District, State, Owner, Land Category, and Surveyor License ID.
-- **NTRIP Caster Hub**: Configure NTRIP host, port (`2101`), mountpoint, credentials, and GGA interval, and push configuration remotely to the ESP32 over MQTT (`geoverify/demo/zahid/ntrip-config`).
+- **NTRIP Caster Hub**: Configure NTRIP host, port (`2101`), mountpoint, credentials, and GGA interval, and push configuration remotely to the ESP32 over MQTT (`geoverify/demo/group1/ntrip-config`).
 - **Accurate Geodesic Math (`@turf/turf`)**: Computes WGS84 area (`m²`, `Ha - Are - m²` RoR format, `Hectares`, `Acres`, `Sq. Ft.`, `Guntha`, regional `Bigha` presets), perimeter, UTM zone, side lengths & bearings, and kink detection.
 - **Walk & Boundary Safeguards**: Anti-drift accuracy gate, speed-spike rejection, Douglas-Peucker **Clean**, **Close** loop snap, draggable corner pins, and distant-parcel protection when loading saved DB surveys.
 - **Exports & Cloud Sync**: Export **GeoJSON**, **CSV**, and **JSON**, plus offline-first `localStorage` + **Firebase Firestore** sync.
@@ -87,8 +87,8 @@ npm run start
 
 - **Broker (ESP32 TCP / TLS):** `broker.hivemq.com:1883` (or `8883`)
 - **Broker (Web Dashboard WSS):** `wss://broker.hivemq.com:8884/mqtt`
-- **Telemetry Topic (Publish):** `geoverify/demo/zahid/location`
-- **NTRIP Config Topic (Subscribe):** `geoverify/demo/zahid/ntrip-config`
+- **Telemetry Topic (Publish):** `geoverify/demo/group1/location`
+- **NTRIP Config Topic (Subscribe):** `geoverify/demo/group1/ntrip-config`
 
 ```json
 {

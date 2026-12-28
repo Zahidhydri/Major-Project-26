@@ -7,8 +7,8 @@ export const DEFAULT_MQTT_CONFIG = {
   // Port 8000 is WS (unencrypted)
   brokerUrl: 'wss://broker.hivemq.com:8884/mqtt',
   fallbackUrl: 'ws://broker.hivemq.com:8000/mqtt',
-  topic: 'geoverify/demo/zahid/location',
-  commandTopic: 'geoverify/demo/zahid/ntrip-config',
+  topic: 'geoverify/demo/group1/location',
+  commandTopic: 'geoverify/demo/group1/ntrip-config',
   clientIdPrefix: 'geoverify_survey_',
 };
 
