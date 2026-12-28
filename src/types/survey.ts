@@ -108,6 +108,7 @@ export interface TelemetryPayload {
   ntripConnected?: boolean;
   ntripAgeSec?: number | null;
   batteryPct?: number | null;
+  capture?: boolean;
 }
 
 export interface GeocodedPlace {

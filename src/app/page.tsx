@@ -122,6 +122,8 @@ export default function DashboardPage() {
   const clientRef = useRef<MqttClient | null>(null);
   const deviceWatchIdRef = useRef<number | null>(null);
   const emulatorInitializedRef = useRef(false);
+  const lastHwCaptureAtRef = useRef<number>(0);
+  const capturePointRef = useRef<(loc?: GpsLocation, opts?: { checkDistance?: boolean }) => void>(() => {});
 
   const showToast = useCallback((msg: string, type: 'success' | 'warn' = 'success') => {
     setToast({ msg, type });
@@ -194,7 +196,7 @@ export default function DashboardPage() {
       if (settings.locationSource === 'mqtt' && receivedTopic === settings.mqttTopic) {
         const payload = parseTelemetryPayload(message.toString());
         if (payload) {
-          setRoverLocation({
+          const nextLocation: GpsLocation = {
             lat: payload.lat,
             lng: payload.lng,
             accuracy: payload.accuracy,
@@ -209,7 +211,17 @@ export default function DashboardPage() {
             ntripAgeSec: payload.ntripAgeSec,
             batteryPct: payload.batteryPct,
             deviceId: payload.deviceId,
-          });
+          };
+          setRoverLocation(nextLocation);
+
+          // Support ESP32 tactile push-button trigger ("capture": true)
+          if (payload.capture) {
+            const now = Date.now();
+            if (now - lastHwCaptureAtRef.current >= 500) {
+              lastHwCaptureAtRef.current = now;
+              capturePointRef.current(nextLocation, { checkDistance: true });
+            }
+          }
         }
       }
     });
@@ -437,12 +449,12 @@ export default function DashboardPage() {
 
   // Capture boundary point
   const handleCapturePoint = useCallback(
-    (locationOverride?: GpsLocation) => {
+    (locationOverride?: GpsLocation, options?: { checkDistance?: boolean }) => {
       const targetLoc = locationOverride || roverLocation;
       if (!targetLoc) return;
 
       const activePts = capturedPoints.filter((p) => !p.isExcluded);
-      if (activePts.length > 0 && !locationOverride) {
+      if (activePts.length > 0 && (!locationOverride || options?.checkDistance)) {
         const lastActive = activePts[activePts.length - 1];
         const dist = calculateDistanceMeters(lastActive, targetLoc);
         if (dist > 5000) {
@@ -473,6 +485,10 @@ export default function DashboardPage() {
     },
     [roverLocation, capturedPoints, settings.locationSource, showToast]
   );
+
+  useEffect(() => {
+    capturePointRef.current = handleCapturePoint;
+  }, [handleCapturePoint]);
 
   // Filtered Auto Point Capture (rejects GPS drift & unrealistic jumps)
   useEffect(() => {

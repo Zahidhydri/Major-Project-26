@@ -90,6 +90,7 @@ export function parseTelemetryPayload(raw: string): TelemetryPayload | null {
         ntripConnected: typeof data.ntripConnected === 'boolean' ? data.ntripConnected : undefined,
         ntripAgeSec: data.ntripAgeSec !== undefined && data.ntripAgeSec !== null ? Number(data.ntripAgeSec) : null,
         batteryPct: data.batteryPct !== undefined && data.batteryPct !== null ? Number(data.batteryPct) : null,
+        capture: data.capture === true || data.trigger === true || data.event === 'CAPTURE',
       };
     }
     return null;
