@@ -73,11 +73,22 @@ function normalizeFixType(raw: unknown, accuracy?: number): GnssFixType {
 export function parseTelemetryPayload(raw: string): TelemetryPayload | null {
   try {
     const data = JSON.parse(raw);
-    if (typeof data.lat === 'number' && typeof data.lng === 'number' && !isNaN(data.lat) && !isNaN(data.lng)) {
+    const rawLat = data.lat ?? data.latitude;
+    const rawLng = data.lng ?? data.lon ?? data.longitude;
+    const lat = typeof rawLat === 'string' ? Number(rawLat) : rawLat;
+    const lng = typeof rawLng === 'string' ? Number(rawLng) : rawLng;
+
+    if (
+      typeof lat === 'number' &&
+      typeof lng === 'number' &&
+      !isNaN(lat) &&
+      !isNaN(lng) &&
+      !(lat === 0 && lng === 0)
+    ) {
       const accuracy = data.accuracy !== undefined ? Number(data.accuracy) : undefined;
       return {
-        lat: Number(data.lat),
-        lng: Number(data.lng),
+        lat,
+        lng,
         accuracy,
         altitude: data.altitude !== undefined && data.altitude !== null ? Number(data.altitude) : null,
         heading: data.heading !== undefined && data.heading !== null ? Number(data.heading) : null,
