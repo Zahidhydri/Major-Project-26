@@ -53,6 +53,7 @@ export interface MqttMessageCallback {
 }
 
 function normalizeFixType(raw: unknown, accuracy?: number): GnssFixType {
+  if (raw === true) return 'SINGLE';
   if (typeof raw === 'string') {
     const upper = raw.toUpperCase().replace(/[\s-]+/g, '_');
     if (upper === 'RTK_FIXED' || upper === 'FIXED' || upper === '4') return 'RTK_FIXED';
@@ -77,6 +78,10 @@ export function parseTelemetryPayload(raw: string): TelemetryPayload | null {
     const rawLng = data.lng ?? data.lon ?? data.longitude;
     const lat = typeof rawLat === 'string' ? Number(rawLat) : rawLat;
     const lng = typeof rawLng === 'string' ? Number(rawLng) : rawLng;
+
+    if (data.fix === false) {
+      return null;
+    }
 
     if (
       typeof lat === 'number' &&
